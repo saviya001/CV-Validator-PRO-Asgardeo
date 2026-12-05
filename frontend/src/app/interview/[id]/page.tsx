@@ -115,9 +115,14 @@ export default function InterviewPage() {
 
         localStorage.removeItem(`quiz_jd_${candidateName}_${rid}`);
 
-      } catch (e) {
+      } catch (e: any) {
 
-        setQuizData("Failed to establish AI connection. Please verify your backend server.");
+        const detail = e?.response?.data?.detail;
+        setQuizData(
+          typeof detail === "string"
+            ? detail
+            : "Failed to establish AI connection. Please verify your backend server."
+        );
 
       } finally {
 

@@ -61,8 +61,12 @@ export default function AnalysisPage() {
         setData(res.data);
         localStorage.setItem(`report_${candidateName}_${rid}`, JSON.stringify(res.data));
         localStorage.removeItem(`active_cv_${candidateName}_${rid}`);
-      } catch (e) {
+      } catch (e: any) {
         console.error("Backend Sync Error:", e);
+        const detail = e?.response?.data?.detail;
+        if (typeof detail === "string") {
+          alert(detail);
+        }
       } finally {
         clearInterval(interval);
         setLoading(false);

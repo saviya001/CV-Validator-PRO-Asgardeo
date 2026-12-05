@@ -11,9 +11,17 @@ import dns.resolver  # ADDED: For checking Fake Email Domains (MX Records)
 
 BASE_DIR = Path(__file__).resolve().parent
 
-POPPLER_PATH = os.path.join(BASE_DIR, "bin", "poppler", "Library", "bin")
-TESSERACT_EXE = os.path.join(BASE_DIR, "bin", "tesseract", "tesseract.exe")
-pytesseract.pytesseract.tesseract_cmd = TESSERACT_EXE
+_DEFAULT_POPPLER_DIR = os.path.join(BASE_DIR, "bin", "poppler", "Library", "bin")
+_DEFAULT_TESSERACT_EXE = os.path.join(BASE_DIR, "bin", "tesseract", "tesseract.exe")
+
+POPPLER_PATH = os.getenv("POPPLER_PATH") or (
+    _DEFAULT_POPPLER_DIR if os.path.isdir(_DEFAULT_POPPLER_DIR) else None
+)
+TESSERACT_CMD = os.getenv("TESSERACT_CMD") or (
+    _DEFAULT_TESSERACT_EXE if os.path.isfile(_DEFAULT_TESSERACT_EXE) else None
+)
+if TESSERACT_CMD:
+    pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
 
 
 def extract_text_from_pdf(file_bytes):
@@ -34,7 +42,8 @@ def extract_text_from_pdf(file_bytes):
         doc.close()
 
         if len(text.strip()) < 500:
-            images = convert_from_bytes(file_bytes, poppler_path=POPPLER_PATH)
+            convert_kwargs = {"poppler_path": POPPLER_PATH} if POPPLER_PATH else {}
+            images = convert_from_bytes(file_bytes, **convert_kwargs)
             for img in images:
                 text += pytesseract.image_to_string(img) + "\n"
             

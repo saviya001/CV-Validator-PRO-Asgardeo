@@ -1,7 +1,8 @@
 fastapi
-uvicorn
+uvicorn[standard]
 python-multipart
 python-dotenv
+PyJWT[crypto]
 google-genai
 google-api-python-client
 pymupdf

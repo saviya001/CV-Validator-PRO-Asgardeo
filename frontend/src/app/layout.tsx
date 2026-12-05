@@ -14,6 +14,8 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Vision Front Insights | AI CV Verification Engine",
   description: "Enterprise-grade AI solution for candidate verification and ATS analysis.",
@@ -72,6 +74,15 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const afterSignInUrl =
+    process.env.NEXT_PUBLIC_ASGARDEO_AFTER_SIGN_IN_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    undefined;
+  const afterSignOutUrl =
+    process.env.NEXT_PUBLIC_ASGARDEO_AFTER_SIGN_OUT_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    undefined;
+
   return (
     <html lang="en">
       <body
@@ -79,7 +90,10 @@ export default function RootLayout({
         suppressHydrationWarning
       >
       <main className="flex-grow">
-  <AsgardeoProvider>
+  <AsgardeoProvider
+    {...(afterSignInUrl ? { afterSignInUrl } : {})}
+    {...(afterSignOutUrl ? { afterSignOutUrl } : {})}
+  >
     {children}
   </AsgardeoProvider>
 </main>

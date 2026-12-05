@@ -2,6 +2,8 @@ import uuid
 from supabase_client import supabase
 
 def upload_pdf_to_supabase(file_bytes: bytes, filename: str):
+    if supabase is None:
+        return None
     unique_name = f"{uuid.uuid4()}_{filename}"
 
     supabase.storage.from_("cv-files").upload(

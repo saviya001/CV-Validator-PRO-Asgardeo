@@ -1,4 +1,4 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Response
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -13,6 +13,10 @@ import uvicorn
 import re
 
 import asyncio
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from utils import extract_text_from_pdf, get_phone_details, google_search_verify, verify_email_domain
 
@@ -34,33 +38,72 @@ from storage_utils import upload_pdf_to_supabase
 
 import json
 
+from contextlib import asynccontextmanager
+import logging
+
 from auth import require_cv_api_access
 
+from rate_limit import (
+    enforce_analysis_rate_limit,
+    enforce_secondary_ai_rate_limit,
+    get_demo_max_files_per_batch,
+    is_demo_rate_limit_enabled,
+)
+
+logger = logging.getLogger("uvicorn.error")
 
 
-Base.metadata.create_all(bind=engine)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        Base.metadata.create_all(bind=engine)
+    except Exception as exc:
+        logger.warning(
+            "[DB INIT] Could not initialize database tables at startup (%s). "
+            "Verify DATABASE_URL and ensure your Supabase project is active (not paused).",
+            type(exc).__name__,
+        )
+    yield
 
 
+app = FastAPI(title="CV Validator PRO API", lifespan=lifespan)
 
-app = FastAPI()
 
+def _get_allowed_origins() -> List[str]:
+    raw_values = [
+        os.getenv("ALLOWED_ORIGINS", ""),
+        os.getenv("FRONTEND_URL", ""),
+        os.getenv("FRONTEND_ALLOWED_ORIGINS", ""),
+    ]
+    origins: List[str] = []
+    for raw in raw_values:
+        for origin in raw.split(","):
+            cleaned = origin.strip().rstrip("/")
+            if cleaned and cleaned not in origins:
+                origins.append(cleaned)
+    if not origins:
+        origins.append("http://localhost:3000")
+    return origins
 
 
 app.add_middleware(
-
     CORSMiddleware,
-
-    allow_origins=[
-        origin.strip()
-        for origin in os.getenv("FRONTEND_ALLOWED_ORIGINS", "http://localhost:3000").split(",")
-        if origin.strip()
+    allow_origins=_get_allowed_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Forwarded-Client-IP"],
+    expose_headers=[
+        "Retry-After",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
     ],
-
-    allow_methods=["POST"],
-
-    allow_headers=["Authorization", "Content-Type"],
-
 )
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 
 
@@ -162,19 +205,26 @@ def _degree_matches_link(degree_text: str, link: str) -> bool:
 
 
 
-@app.post("/analyze-multiple", dependencies=[Depends(require_cv_api_access)])
-
+@app.post(
+    "/analyze-multiple",
+    dependencies=[Depends(require_cv_api_access)],
+)
 async def analyze_multiple_cvs(
-
+        request: Request,
+        response: Response,
         files: List[UploadFile] = File(...),
-
         jd: str = Form(...),
-
         constraints: str = Form(""),
-
-        db: Session = Depends(get_db)
-
+        db: Session = Depends(get_db),
 ):
+    max_batch = get_demo_max_files_per_batch() if is_demo_rate_limit_enabled() else 50
+    if len(files) > max_batch:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Demo mode allows up to {max_batch} CVs per analysis batch.",
+        )
+
+    enforce_analysis_rate_limit(request, response)
 
     results = []
 
@@ -184,7 +234,7 @@ async def analyze_multiple_cvs(
 
     file_data = []
 
-    for file in files[:50]:
+    for file in files[:max_batch]:
 
         content = await file.read()
 
@@ -300,55 +350,43 @@ async def analyze_multiple_cvs(
 
         candidate_phone = data["analysis"].get("phone")
 
+        candidate_id = None
+        analysis_id = None
 
+        try:
+            candidate = Candidate(
+                candidate_name=candidate_name,
+                email=candidate_email,
+                phone=candidate_phone,
+                original_cv_filename=data["filename"],
+                cv_text=data["text"],
+                pdf_url=data["pdf_url"],
+            )
+            db.add(candidate)
+            db.commit()
+            db.refresh(candidate)
 
-        candidate = Candidate(
+            analysis_row = Analysis(
+                candidate_id=candidate.id,
+                job_description=jd,
+                constraints=constraints,
+                match_score=data["analysis"].get("match_score"),
+                match_reason=data["analysis"].get("match_reason"),
+                analysis_json=json.dumps(data["analysis"]),
+            )
+            db.add(analysis_row)
+            db.commit()
+            db.refresh(analysis_row)
 
-            candidate_name=candidate_name,
-
-            email=candidate_email,
-
-            phone=candidate_phone,
-
-            original_cv_filename=data["filename"],
-
-            cv_text=data["text"],
-
-            pdf_url=data["pdf_url"]
-
-        )
-
-        db.add(candidate)
-
-        db.commit()
-
-        db.refresh(candidate)
-
-
-
-        analysis_row = Analysis(
-
-            candidate_id=candidate.id,
-
-            job_description=jd,
-
-            constraints=constraints,
-
-            match_score=data["analysis"].get("match_score"),
-
-            match_reason=data["analysis"].get("match_reason"),
-
-            analysis_json=json.dumps(data["analysis"])
-
-        )
-
-        db.add(analysis_row)
-
-        db.commit()
-
-        db.refresh(analysis_row)
-
-
+            candidate_id = candidate.id
+            analysis_id = analysis_row.id
+        except Exception as db_exc:
+            db.rollback()
+            logger.warning(
+                "[DB SAVE] Proceeding without DB persistence for %s: %s",
+                data["filename"],
+                type(db_exc).__name__,
+            )
 
         results.append({
 
@@ -362,9 +400,9 @@ async def analyze_multiple_cvs(
 
             "pdf_url": data["pdf_url"],
 
-            "candidate_id": candidate.id,
+            "candidate_id": candidate_id,
 
-            "analysis_id": analysis_row.id,
+            "analysis_id": analysis_id,
 
             "metadata": {"word_count": data["word_count"]}
 
@@ -378,8 +416,13 @@ async def analyze_multiple_cvs(
 
 
 
-@app.post("/get-quiz", dependencies=[Depends(require_cv_api_access)])
-
+@app.post(
+    "/get-quiz",
+    dependencies=[
+        Depends(require_cv_api_access),
+        Depends(enforce_secondary_ai_rate_limit),
+    ],
+)
 async def get_quiz(cv_text: str = Form(...), jd: str = Form(...)):
 
     questions = generate_quiz_ai(cv_text, jd)
@@ -390,8 +433,13 @@ async def get_quiz(cv_text: str = Form(...), jd: str = Form(...)):
 
 
 
-@app.post("/generate-report", dependencies=[Depends(require_cv_api_access)])
-
+@app.post(
+    "/generate-report",
+    dependencies=[
+        Depends(require_cv_api_access),
+        Depends(enforce_secondary_ai_rate_limit),
+    ],
+)
 async def generate_report(
 
         cv_text: str = Form(...)
@@ -851,5 +899,8 @@ async def generate_report(
 
 
 if __name__ == "__main__":
-
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(
+        app,
+        host=os.getenv("HOST", "0.0.0.0"),
+        port=int(os.getenv("PORT", "8000")),
+    )

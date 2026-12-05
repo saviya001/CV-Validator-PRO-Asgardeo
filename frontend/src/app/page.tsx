@@ -13,8 +13,6 @@ import {
 
 } from "lucide-react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
 export default function Home() {
 
   const [files, setFiles] = useState([]);
@@ -95,9 +93,10 @@ export default function Home() {
 
       setResults(res.data);
 
-    } catch (e) { 
+    } catch (e: any) { 
 
-      alert("Backend Error! Check your FastAPI server."); 
+      const detail = e?.response?.data?.detail;
+      alert(typeof detail === "string" ? detail : "Backend Error! Check your FastAPI server."); 
 
     } finally { 
 
